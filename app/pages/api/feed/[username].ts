@@ -1,14 +1,15 @@
-import { Feed } from 'feed';
-import { toHtml } from 'hast-util-to-html';
 import { NextApiRequest, NextApiResponse } from 'next';
+import {
+  FEED_PAGE_SIZE,
+  constructorFeed,
+  feedPage,
+} from '../../../lib/constructorFeed.js';
 import { validate } from '../../../lib/constructorPage.js';
 import { getCollection } from '../../../lib/firebaseAdminWrapper.js';
-import { markdownToHast } from '../../../lib/markdown/markdown.js';
 import { paginatedPuzzles } from '../../../lib/paginatedPuzzles.js';
 import { getStorageUrl } from '../../../lib/serverOnly.js';
-import { slugify } from '../../../lib/utils.js';
 
-export default async function constructorFeed(
+export default async function constructorFeedHandler(
   req: NextApiRequest,
   res: NextApiResponse
 ) {
@@ -39,106 +40,12 @@ export default async function constructorFeed(
     return;
   }
 
-  const [puzzles] = await paginatedPuzzles(0, 10, 'a', cp.u);
-
-  const feed = new Feed({
-    id: `https://crosshare.org/${cp.i}`,
-    link: `https://crosshare.org/${cp.i}`,
-    feed: `https://crosshare.org/api/feed/${cp.i}`,
-    title: `${cp.n} (@${cp.i}) | Crosshare crossword puzzles`,
-    copyright: `All rights reserved, ${cp.n} and Crosshare.org`,
-    description: `The latest crossword puzzles from ${cp.n}`,
-    generator: 'crosshare',
-    author: {
-      name: cp.n,
-      link: `https://crosshare.org/${cp.i}`,
-    },
-  });
+  const page = feedPage(req.query.page);
+  const [puzzles] = await paginatedPuzzles(page, FEED_PAGE_SIZE, 'a', cp.u);
 
   const avatar = await getStorageUrl(`users/${cp.u}/profile.jpg`);
 
-  feed.addExtension({
-    name: 'byline:contributors',
-    objects: {
-      'byline:person': {
-        _attributes: {
-          id: cp.u,
-        },
-        'byline:name': {
-          _text: cp.n,
-        },
-        'byline:context': {
-          _text: cp.b,
-        },
-        'byline:url': {
-          _text: `https://crosshare.org/${cp.i}`,
-        },
-        ...(avatar && {
-          'byline:avatar': {
-            _text: avatar,
-          },
-        }),
-      },
-    },
-  });
-
-  puzzles.forEach((p) => {
-    const link = `https://crosshare.org/crosswords/${p.id}/${slugify(p.title)}`;
-    const bylineAuthor = p.guestConstructor
-      ? [
-          {
-            name: 'byline:author',
-            objects: {
-              'byline:person': {
-                _attributes: {
-                  id: `guest-${p.id}`,
-                },
-                'byline:name': {
-                  _text: p.guestConstructor,
-                },
-              },
-            },
-          },
-          {
-            name: 'byline:role',
-            objects: {
-              _text: 'guest',
-            },
-          },
-        ]
-      : [
-          {
-            name: 'byline:author',
-            objects: {
-              _attributes: {
-                ref: p.authorId,
-              },
-            },
-          },
-        ];
-    feed.addItem({
-      title: p.title,
-      id: link,
-      link: link,
-      date: new Date(p.isPrivateUntil ?? p.publishTime),
-      extensions: bylineAuthor,
-      enclosure: {
-        url: `https://crosshare.org/api/puz/${p.id}`,
-        type: 'application/x-crossword',
-      },
-      description: p.blogPost
-        ? toHtml(
-            markdownToHast({
-              text: p.blogPost + `\n\n[Solve on Crosshare](${link})`,
-            })
-          )
-        : `<a href='${link}'>Solve on Crosshare</a>`,
-    });
-  });
-
-  const xml = feed
-    .rss2()
-    .replace('<rss ', `<rss xmlns:byline="https://bylinespec.org/1.0" `);
+  const xml = constructorFeed({ cp, puzzles, page, avatar });
 
   res.setHeader('Cache-Control', 'public, max-age=1800, s-maxage=3600');
   res.statusCode = 200;
